@@ -208,7 +208,7 @@ func shouldRunModule(mod *Module, existingState *state.ModuleState, cfg *RunConf
 	}
 
 	// Check module checksum (scripts/definition changed?)
-	currentChecksum, err := ComputeModuleChecksum(mod, ModuleChecksumExtras(cfg.SysInfo.DotfilesDir)...)
+	currentChecksum, err := ComputeModuleChecksum(mod, ModuleChecksumExtras(cfg.SysInfo.DotfilesDir, mod, cfg.Config)...)
 	if err != nil {
 		// If we can't compute checksum, be safe and re-run
 		return ExecutionUpdateModule, fmt.Sprintf("checksum error: %v", err)
@@ -1676,7 +1676,7 @@ func recordStateWithChecksums(cfg *RunConfig, modState *state.ModuleState, mod *
 	}
 
 	// Compute and store checksums for change detection
-	if checksum, err := ComputeModuleChecksum(mod, ModuleChecksumExtras(cfg.SysInfo.DotfilesDir)...); err == nil {
+	if checksum, err := ComputeModuleChecksum(mod, ModuleChecksumExtras(cfg.SysInfo.DotfilesDir, mod, cfg.Config)...); err == nil {
 		modState.Checksum = checksum
 	} else {
 		cfg.UI.Debug(fmt.Sprintf("Failed to compute checksum for %s: %v", mod.Name, err))

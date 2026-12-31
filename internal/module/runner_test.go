@@ -1226,7 +1226,7 @@ func TestShouldRunModuleStaleSymlink(t *testing.T) {
 		Dir:     modDir,
 		Files:   []FileEntry{{Source: "aliases.zsh", Dest: "~/.config/zsh/aliases.zsh", Type: "symlink"}},
 	}
-	checksum, _ := ComputeModuleChecksum(mod, ModuleChecksumExtras(cfg.SysInfo.DotfilesDir)...)
+	checksum, _ := ComputeModuleChecksum(mod, ModuleChecksumExtras(cfg.SysInfo.DotfilesDir, mod, cfg.Config)...)
 	st := &state.ModuleState{
 		Name:       mod.Name,
 		Version:    mod.Version,
@@ -1820,5 +1820,52 @@ func TestRunNotesShownOncePerMachine(t *testing.T) {
 	r := Run(cfg, &ExecutionPlan{Modules: []*Module{plain}})[0]
 	if r.NotesHidden || len(r.Notes) != 0 {
 		t.Errorf("plain module: notes=%v hidden=%t", r.Notes, r.NotesHidden)
+	}
+}
+
+func TestMiseLockfileChange(t *testing.T) {
+	for _, location := range []string{"engine", "overlay", "absolute"} {
+		t.Run(location, func(t *testing.T) {
+			cfg := newTestRunConfig(t)
+			cfg.DryRun = true // No verify.sh to notice the stale copy.
+			lock := "mise.lock"
+			path := filepath.Join(cfg.SysInfo.DotfilesDir, lock)
+			switch location {
+			case "overlay":
+				cfg.Config.ContentDir = t.TempDir()
+				path = filepath.Join(cfg.Config.ContentDir, lock)
+			case "absolute":
+				path = filepath.Join(t.TempDir(), lock)
+				lock = path
+			}
+			cfg.Config.Modules["mise"] = map[string]any{"lockfile": lock}
+			mod := &Module{Name: "mise", Dir: t.TempDir(), Version: "1"}
+			other := &Module{Name: "other", Dir: t.TempDir(), Version: "1"}
+			write := func(content string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			record := func(m *Module) *state.ModuleState {
+				ms := &state.ModuleState{Name: m.Name, Version: m.Version}
+				recordStateWithChecksums(cfg, ms, m, "installed", nil)
+				return ms
+			}
+			check := func(m *Module, ms *state.ModuleState, want ExecutionDecision) {
+				t.Helper()
+				if got, reason := shouldRunModule(m, ms, cfg); got != want {
+					t.Fatalf("%s: got %v (%s), want %v", m.Name, got, reason, want)
+				}
+			}
+
+			write("original")
+			before, unrelated := record(mod), record(other)
+			check(mod, before, ExecutionSkip)
+			write("relocked")
+			check(other, unrelated, ExecutionSkip)
+			check(mod, before, ExecutionUpdateModule)
+			check(mod, record(mod), ExecutionSkip)
+		})
 	}
 }

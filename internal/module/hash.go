@@ -13,6 +13,29 @@ import (
 	"github.com/garygentry/dotfiles/internal/config"
 )
 
+// ModuleChecksumExtras lists inputs outside the module directory. Use the
+// same paths when planning, reporting status and recording a successful run.
+func ModuleChecksumExtras(dotfilesDir string, mod *Module, cfg *config.Config) []string {
+	files := []string{filepath.Join(dotfilesDir, "lib", "helpers.sh")}
+	if mod.Name != "mise" {
+		return files
+	}
+	// Resolve the optional lock just as modules/mise/install.sh does. The
+	// config hash only sees the path, which stays the same across re-locks.
+	lock, _ := cfg.Modules["mise"]["lockfile"].(string)
+	if lock != "" {
+		if !filepath.IsAbs(lock) {
+			base := cfg.ContentDir
+			if base == "" {
+				base = dotfilesDir
+			}
+			lock = filepath.Join(base, lock)
+		}
+		files = append(files, lock)
+	}
+	return files
+}
+
 // ComputeModuleChecksum calculates a SHA256 hash of the module's definition
 // and implementation files. This hash changes whenever the module.yml file,
 // install script, verify script, any OS-specific script, or any file the module
@@ -40,14 +63,6 @@ import (
 // idempotence check and the state recording, or the checksum would differ every
 // run. Changing a shared helper thus re-runs each module once (the same one-time
 // cost as any other definition change).
-// ModuleChecksumExtras returns files outside a module's own directory whose
-// content should still invalidate its checksum when changed. Today that is just
-// lib/helpers.sh, which every module's install.sh and verify.sh source. Pass the
-// result to ComputeModuleChecksum at both the decision and recording sites.
-func ModuleChecksumExtras(dotfilesDir string) []string {
-	return []string{filepath.Join(dotfilesDir, "lib", "helpers.sh")}
-}
-
 func ComputeModuleChecksum(mod *Module, extraFiles ...string) (string, error) {
 	h := sha256.New()
 

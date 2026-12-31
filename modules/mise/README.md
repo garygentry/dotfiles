@@ -38,7 +38,8 @@ Any module can declare its own tools the same way, with a `tools:` setting plus 
 
 `modules.mise.lockfile` is a path, relative to the content overlay or else the engine directory, to a `mise.lock` made with `mise lock --global --platform ...`. When it's set:
 
-- The engine owns `~/.config/mise/mise.lock`.
+- The engine owns `~/.config/mise/mise.lock`. Changes to the source lockfile mark the mise module as changed in `dotfiles status` and on the next install.
+- If the URL or checksum changes for the same version on this platform, the module runs `mise install --locked --force` for the affected tools in dotfiles-managed fragments. It keeps the previous lock until the refresh succeeds, so the next install can retry.
 - Every module's declared tools install with `--locked`, using checksummed URLs and no GitHub API calls.
 - Lock the union of all declared tools, and declare global tools in config rather than with `mise use -g`.
 
