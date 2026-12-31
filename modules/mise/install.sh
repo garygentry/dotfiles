@@ -103,7 +103,48 @@ else
     log_success "mise $(_mise_ver_of "$_mise") installed to ${_mise}"
 fi
 
+# A re-lock can replace the download for an already installed version.
+# Read the same generated v2 sections as mise_sync_tools. Restrict the
+# refresh to the current host and the exact specs in our own fragments.
+_mise_changed_tools() {
+    local old="$1" current="$2" os arch
+    shift 2
+    case "$(uname -s)" in Linux) os=linux ;; Darwin) os=macos ;; *) return 0 ;; esac
+    case "$(uname -m)" in x86_64|amd64) arch=x64 ;; arm64|aarch64) arch=arm64 ;; *) return 0 ;; esac
+    awk -v platform="$os-$arch" '
+        FILENAME == ARGV[1] || FILENAME == ARGV[2] {
+            if (/^\[\[tools\./) {
+                key = $0; sub(/^\[\[tools\./, "", key); sub(/\]\]$/, "", key)
+                tool = key; gsub(/"/, "", tool)
+                version = ""; selected = 0
+            } else if (/^\[/) {
+                selected = ($0 == "[tools." key ".\"platforms." platform "\"]")
+            } else if ($1 == "version") {
+                version = $3; gsub(/"/, "", version)
+            } else if (selected && ($1 == "checksum" || $1 == "url")) {
+                id = tool "@" version
+                present[FILENAME, id] = 1
+                source[FILENAME, id, $1] = $3
+            }
+            next
+        }
+        FNR == 1 { managed = /^# Managed by dotfiles module /; in_tools = 0 }
+        /^\[/ { in_tools = ($0 == "[tools]"); next }
+        managed && in_tools && /^"[^"]+" = "[^"]+"$/ {
+            split($0, kv, /" = "/); spec = substr(kv[1], 2); sub(/"$/, "", kv[2])
+            tool = spec; sub(/\[.*/, "", tool)
+            id = tool "@" kv[2]
+            if (present[ARGV[1], id] && present[ARGV[2], id] && !seen[id]++ &&
+                (source[ARGV[1], id, "url"] != source[ARGV[2], id, "url"] ||
+                 source[ARGV[1], id, "checksum"] != source[ARGV[2], id, "checksum"])) {
+                print spec "@" kv[2]
+            }
+        }
+    ' "$old" "$current" "$@"
+}
+
 # --- 2. Settings, lockfile, and the tools each module declares ----------------
+_previous="$_cfg_dir/.dotfiles-previous.lock"
 _state_dir="${DOTFILES_DIR:-${_home}/.dotfiles}/.state"
 if is_dry_run; then
     log_info "[dry-run] Would render ${_cfg_dir}/conf.d/dotfiles-settings.toml and sync declared tools"
@@ -120,10 +161,16 @@ else
             log_error "mise: modules.mise.lockfile not found: ${_lock_src}"
             exit 1
         fi
+        # Keep the last applied lock across failures so a retry still sees
+        # which same-version downloads need replacing.
+        if [[ -f "$_cfg_dir/.dotfiles-locked" && -f "$_cfg_dir/mise.lock" && ! -f "$_previous" ]] &&
+            [[ "$(cksum <"$_lock_src")" != "$(cksum <"$_cfg_dir/mise.lock")" ]]; then
+            command cp "$_cfg_dir/mise.lock" "$_previous"
+        fi
         command cp -f "$_lock_src" "${_cfg_dir}/mise.lock"
         : > "${_cfg_dir}/.dotfiles-locked"
     else
-        rm -f "${_cfg_dir}/.dotfiles-locked"
+        rm -f "$_cfg_dir/.dotfiles-locked" "$_previous"
     fi
 
     # Fragments whose owning module is no longer installed (uninstalled or pruned)
@@ -148,6 +195,20 @@ if [[ -n "${DOTFILES_SETTING_GITHUB_TOKEN_COMMAND:-}" ]] && ! is_dry_run; then
     [[ -n "$_token" ]] || log_warn "mise: github_token_command produced no token; continuing anonymously"
 fi
 MISE_GITHUB_TOKEN="${_token:-${MISE_GITHUB_TOKEN:-}}" mise_sync_tools "mise"
+
+if ! is_dry_run && [[ -f "$_previous" ]]; then
+    _changed="$(_mise_changed_tools "$_previous" "$_cfg_dir/mise.lock" "$_cfg_dir"/conf.d/*.toml)"
+    _refresh=()
+    while IFS= read -r _spec; do
+        [[ -z "$_spec" ]] || _refresh+=("$_spec")
+    done <<< "$_changed"
+    if [[ ${#_refresh[@]} -gt 0 ]]; then
+        log_info "mise: reinstalling changed downloads: ${_refresh[*]}"
+        MISE_YES=1 "$_mise" install --locked --force "${_refresh[@]}"
+        "$_mise" reshim
+    fi
+    rm -f "$_previous"
+fi
 
 # --- 3. Shims on PATH for every shell ------------------------------------------
 # Shims resolve per invocation, so they work where rc-file activation never runs:
